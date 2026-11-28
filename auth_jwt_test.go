@@ -447,12 +447,14 @@ func TestParseTokenRS256(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, r.Code)
 		})
 
+	tokenString := makeTokenString("RS256", testAdmin)
 	r.GET("/auth/hello").
 		SetHeader(gofight.H{
-			"Authorization": "Bearer " + makeTokenString("RS256", testAdmin),
+			"Authorization": "Bearer " + tokenString,
 		}).
 		Run(handler, func(r gofight.HTTPResponse, rq gofight.HTTPRequest) {
 			assert.Equal(t, http.StatusOK, r.Code)
+			assert.Equal(t, tokenString, gjson.Get(r.Body.String(), "token").String())
 		})
 }
 
