@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	gojwt "github.com/golang-jwt/jwt/v5"
+	"github.com/redis/rueidis"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go/modules/redis"
@@ -494,4 +495,32 @@ func testRedisStoreOperations(t *testing.T, middleware *GinJWTMiddleware) {
 // Helper function to parse JSON response
 func parseJSON(jsonStr string, v any) error {
 	return json.Unmarshal([]byte(jsonStr), v)
+}
+
+func TestGinJWTMiddleware_WithRedisClient(t *testing.T) {
+	host, port := setupRedisContainerForJWT(t)
+	client, err := rueidis.NewClient(rueidis.ClientOption{
+		InitAddress: []string{fmt.Sprintf("%s:%s", host, port)},
+	})
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+
+	middleware := createTestMiddleware("invalid-host:6379")
+	middleware.EnableRedisStore(
+		WithRedisClient(client),
+		WithRedisAddr("invalid-host:6379"),
+		WithRedisKeyPrefix("shared-jwt:"),
+	)
+	require.NoError(t, middleware.MiddlewareInit())
+	redisStore, ok := middleware.RefreshTokenStore.(*store.RedisRefreshTokenStore)
+	require.True(t, ok, "an injected client must not fall back to memory")
+	testRedisStoreOperations(t, middleware)
+	require.NoError(t, redisStore.Close())
+	require.NoError(t, client.Do(t.Context(), client.B().Ping().Build()).Error())
+
+	client.Close()
+	failed := createTestMiddleware("invalid-host:6379")
+	failed.EnableRedisStore(WithRedisClient(client))
+	require.NoError(t, failed.MiddlewareInit())
+	require.Same(t, failed.inMemoryStore, failed.RefreshTokenStore)
 }

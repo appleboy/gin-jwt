@@ -17,13 +17,19 @@ var _ core.TokenStore = &RedisRefreshTokenStore{}
 
 // RedisRefreshTokenStore provides a Redis-based refresh token store with authoritative reads.
 type RedisRefreshTokenStore struct {
-	client rueidis.Client
-	prefix string
-	ctx    context.Context
+	client    rueidis.Client
+	prefix    string
+	ctx       context.Context
+	ownClient bool
 }
 
 // RedisConfig holds the configuration for Redis store
 type RedisConfig struct {
+	// Client optionally supplies a caller-owned Redis client.
+	// When set, connection settings are ignored; KeyPrefix still applies.
+	// The caller must keep the client open while the store is in use and close it afterward.
+	Client rueidis.Client
+
 	// Redis connection configuration
 	Addr     string // Redis server address (default: "localhost:6379")
 	Password string // Redis password (default: "")
@@ -69,45 +75,56 @@ func NewRedisRefreshTokenStore(config *RedisConfig) (*RedisRefreshTokenStore, er
 		config = DefaultRedisConfig()
 	}
 
-	// Build Redis client options
-	clientOpt := rueidis.ClientOption{
-		InitAddress: []string{config.Addr},
-		Password:    config.Password,
-		SelectDB:    config.DB,
+	client := config.Client
+	ownClient := client == nil
+	if ownClient {
+		// Build Redis client options
+		clientOpt := rueidis.ClientOption{
+			InitAddress: []string{config.Addr},
+			Password:    config.Password,
+			SelectDB:    config.DB,
 
-		// TLS configuration
-		TLSConfig: config.TLSConfig,
+			// TLS configuration
+			TLSConfig: config.TLSConfig,
 
-		// Connection configuration
-		ConnWriteTimeout: 10 * time.Second,
+			// Connection configuration
+			ConnWriteTimeout: 10 * time.Second,
 
-		// Revoked tokens must never be served from a stale client-side cache.
-		DisableCache: true,
-	}
+			// Revoked tokens must never be served from a stale client-side cache.
+			DisableCache: true,
+		}
 
-	// Create the Redis client with client-side caching disabled.
-	client, err := rueidis.NewClient(clientOpt)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create Redis client: %w", err)
+		// Create the Redis client with client-side caching disabled.
+		var err error
+		client, err = rueidis.NewClient(clientOpt)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create Redis client: %w", err)
+		}
 	}
 
 	// Test connection
 	ctx := context.Background()
 	if err := client.Do(ctx, client.B().Ping().Build()).Error(); err != nil {
-		client.Close()
+		if ownClient {
+			client.Close()
+		}
 		return nil, fmt.Errorf("failed to connect to Redis: %w", err)
 	}
 
 	return &RedisRefreshTokenStore{
-		client: client,
-		prefix: config.KeyPrefix,
-		ctx:    ctx,
+		client:    client,
+		prefix:    config.KeyPrefix,
+		ctx:       ctx,
+		ownClient: ownClient,
 	}, nil
 }
 
-// Close closes the Redis client connection
+// Close closes the Redis client only if the store created it.
+// Caller-supplied clients remain open and must be closed by their owner.
 func (s *RedisRefreshTokenStore) Close() error {
-	s.client.Close()
+	if s.ownClient {
+		s.client.Close()
+	}
 	return nil
 }
 

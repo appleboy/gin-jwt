@@ -6,10 +6,22 @@ import (
 	"time"
 
 	"github.com/appleboy/gin-jwt/v3/store"
+
+	"github.com/redis/rueidis"
 )
 
 // RedisOption defines a function type for configuring Redis store
 type RedisOption func(*store.RedisConfig)
+
+// WithRedisClient uses a caller-owned Redis client instead of creating one.
+// Connection settings are ignored when client is non-nil; the key prefix still applies.
+// The caller is responsible for closing the client after all stores have stopped using it.
+// A nil client uses the configured connection settings to create a store-owned client.
+func WithRedisClient(client rueidis.Client) RedisOption {
+	return func(config *store.RedisConfig) {
+		config.Client = client
+	}
+}
 
 // WithRedisAddr sets the Redis server address
 func WithRedisAddr(addr string) RedisOption {
