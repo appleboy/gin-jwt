@@ -9,6 +9,7 @@ import (
 
 	"github.com/appleboy/gin-jwt/v3/core"
 
+	"github.com/redis/rueidis"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -311,4 +312,67 @@ func TestDefaultRedisConfig(t *testing.T) {
 	assert.Equal(t, 128*1024*1024, config.CacheSize, "Default cache size should be 128MB")
 	assert.Equal(t, time.Minute, config.CacheTTL, "Default cache TTL should be 1 minute")
 	assert.Equal(t, "gin-jwt:", config.KeyPrefix, "Default key prefix should be gin-jwt:")
+}
+
+// Track calls without replacing real Redis behavior.
+type trackedRedisClient struct {
+	rueidis.Client
+	closeCalls int
+}
+
+func (c *trackedRedisClient) Close() {
+	c.closeCalls++
+	c.Client.Close()
+}
+
+func TestRedisRefreshTokenStore_ClientOwnership(t *testing.T) {
+	host, port := setupRedisContainer(t)
+	addr := fmt.Sprintf("%s:%s", host, port)
+
+	t.Run("borrowed client", func(t *testing.T) {
+		// Enable caching on the shared client to verify that token reads still bypass it.
+		client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{addr}})
+		require.NoError(t, err)
+		t.Cleanup(client.Close)
+		tracked := &trackedRedisClient{Client: client}
+		s, err := NewRedisRefreshTokenStore(&RedisConfig{
+			Client:    tracked,
+			Addr:      "invalid-host:6379",
+			Password:  "ignored",
+			DB:        99,
+			KeyPrefix: "borrowed:",
+		})
+		require.NoError(t, err)
+		require.NoError(t, s.Ping())
+		testRepeatedReadsAndRevocation(t, s)
+		require.NoError(t, s.Set(t.Context(), "prefix-test", "value", time.Now().Add(time.Minute)))
+		exists, err := client.Do(t.Context(), client.B().Exists().Key("borrowed:prefix-test").Build()).
+			AsInt64()
+		require.NoError(t, err)
+		require.EqualValues(t, 1, exists)
+		require.NoError(t, s.Delete(t.Context(), "prefix-test"))
+		require.NoError(t, s.Close())
+		require.Zero(t, tracked.closeCalls)
+		require.NoError(t, client.Do(t.Context(), client.B().Ping().Build()).Error())
+	})
+
+	t.Run("owned client", func(t *testing.T) {
+		s, err := NewRedisRefreshTokenStore(&RedisConfig{Addr: addr})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+		require.NoError(t, s.Ping())
+		require.NoError(t, s.Close())
+		require.ErrorIs(t, s.Ping(), rueidis.ErrClosing)
+	})
+
+	t.Run("failed borrowed client remains caller owned", func(t *testing.T) {
+		client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{addr}})
+		require.NoError(t, err)
+		client.Close()
+		tracked := &trackedRedisClient{Client: client}
+		s, err := NewRedisRefreshTokenStore(&RedisConfig{Client: tracked})
+		require.ErrorIs(t, err, rueidis.ErrClosing)
+		require.Nil(t, s)
+		require.Zero(t, tracked.closeCalls)
+	})
 }

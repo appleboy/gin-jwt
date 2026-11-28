@@ -1188,8 +1188,34 @@ middleware := &jwt.GinJWTMiddleware{
 )
 ```
 
+#### Reusing an existing Redis client
+
+Pass an existing `rueidis.Client` through `WithRedisClient`:
+
+```go
+middleware.EnableRedisStore(
+    jwt.WithRedisClient(client),
+    jwt.WithRedisKeyPrefix("myapp:jwt:"),
+)
+```
+
+For direct store creation, set `Client` on `store.RedisConfig` and pass it to
+`store.NewRedisRefreshTokenStore` (or the existing store factory).
+
+The client is checked with PING during initialization. When `Client` is non-nil,
+connection settings such as address, authentication, database and TLS are ignored;
+`KeyPrefix` still applies. Token reads bypass client-side caching even when the
+shared client enables caching. A nil client retains the existing behavior of
+creating a client from the connection settings.
+
+The application owns a supplied client: keep it open while any store uses it and
+close it during application shutdown. Neither `RedisRefreshTokenStore.Close()`
+nor failed store initialization closes a supplied client. Clients created by the
+store are closed by `Close()` or on a failed initialization PING.
+
 #### Available Options
 
+- `WithRedisClient(client rueidis.Client)` - Reuses a caller-owned Redis client
 - `WithRedisAddr(addr string)` - Sets Redis server address
 - `WithRedisAuth(password string, db int)` - Sets authentication and database
 - `WithRedisTLS(tlsConfig *tls.Config)` - Sets TLS configuration for secure connections
@@ -1201,6 +1227,7 @@ middleware := &jwt.GinJWTMiddleware{
 
 #### RedisConfig
 
+- **Client**: Optional caller-owned `rueidis.Client`; overrides connection settings (default: `nil`)
 - **Addr**: Redis server address (default: `"localhost:6379"`)
 - **Password**: Redis password (default: `""`)
 - **DB**: Redis database number (default: `0`)
