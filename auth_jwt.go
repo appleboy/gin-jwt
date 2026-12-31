@@ -118,7 +118,12 @@ type GinJWTMiddleware struct {
 	// Check error (e) to determine the appropriate error message.
 	HTTPStatusMessageFunc func(c *gin.Context, e error) string
 
-	// Private key file for asymmetric algorithms
+	// Private key file for asymmetric algorithms.
+	//
+	// The private key is only needed to sign tokens. A service that only
+	// validates tokens issued elsewhere can leave both PrivKeyFile and
+	// PrivKeyBytes empty and configure the public key alone; token generation
+	// then fails with ErrMissingPrivKey.
 	PrivKeyFile string
 
 	// Private Key bytes for asymmetric algorithms
@@ -257,6 +262,10 @@ var (
 	// ErrNoPubKeyFile indicates that the given public key is unreadable
 	ErrNoPubKeyFile = errors.New("public key file unreadable")
 
+	// ErrMissingPrivKey indicates that a token has to be signed with an asymmetric
+	// algorithm but no private key was configured (verification-only setup)
+	ErrMissingPrivKey = errors.New("private key is required to sign tokens")
+
 	// ErrInvalidPrivKey indicates that the given private key is invalid
 	ErrInvalidPrivKey = errors.New("private key invalid")
 
@@ -299,6 +308,12 @@ func (mw *GinJWTMiddleware) readKeys() error {
 }
 
 func (mw *GinJWTMiddleware) privateKey() error {
+	// The private key is optional: without it the middleware can still verify
+	// tokens with the public key, it just cannot sign new ones.
+	if mw.PrivKeyFile == "" && len(mw.PrivKeyBytes) == 0 {
+		return nil
+	}
+
 	var keyData []byte
 	var err error
 	if mw.PrivKeyFile == "" {
@@ -706,6 +721,9 @@ func (mw *GinJWTMiddleware) signedString(token *jwt.Token) (string, error) {
 	var tokenString string
 	var err error
 	if mw.usingPublicKeyAlgo() {
+		if mw.privKey == nil {
+			return "", ErrMissingPrivKey
+		}
 		tokenString, err = token.SignedString(mw.privKey)
 	} else {
 		tokenString, err = token.SignedString(mw.Key)

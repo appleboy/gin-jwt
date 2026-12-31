@@ -2387,3 +2387,86 @@ func TestLeewayForClockSkew(t *testing.T) {
 			})
 	})
 }
+
+// TestPublicKeyOnlyVerification verifies that a service which only validates
+// tokens can be configured with the public key alone.
+// See https://github.com/appleboy/gin-jwt/issues/236
+func TestPublicKeyOnlyVerification(t *testing.T) {
+	pubKeyBytes, err := os.ReadFile("testdata/jwtRS256.key.pub")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		middleware *GinJWTMiddleware
+	}{
+		{
+			name: "PubKeyFile",
+			middleware: &GinJWTMiddleware{
+				SigningAlgorithm: "RS256",
+				PubKeyFile:       "testdata/jwtRS256.key.pub",
+			},
+		},
+		{
+			name: "PubKeyBytes",
+			middleware: &GinJWTMiddleware{
+				SigningAlgorithm: "RS256",
+				PubKeyBytes:      pubKeyBytes,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authMiddleware, err := New(tt.middleware)
+			require.NoError(t, err)
+
+			handler := ginHandler(authMiddleware)
+			r := gofight.New()
+
+			// A token signed by the matching private key elsewhere is accepted.
+			r.GET("/auth/hello").
+				SetHeader(gofight.H{
+					"Authorization": "Bearer " + makeTokenString("RS256", testAdmin),
+				}).
+				Run(handler, func(r gofight.HTTPResponse, rq gofight.HTTPRequest) {
+					assert.Equal(t, http.StatusOK, r.Code)
+				})
+
+			// A token signed with a different algorithm is still rejected.
+			r.GET("/auth/hello").
+				SetHeader(gofight.H{
+					"Authorization": "Bearer " + makeTokenString("HS256", testAdmin),
+				}).
+				Run(handler, func(r gofight.HTTPResponse, rq gofight.HTTPRequest) {
+					assert.Equal(t, http.StatusUnauthorized, r.Code)
+				})
+		})
+	}
+}
+
+// TestPublicKeyOnlyCannotSign verifies that signing fails with a clear error
+// instead of panicking when no private key is configured.
+func TestPublicKeyOnlyCannotSign(t *testing.T) {
+	authMiddleware, err := New(&GinJWTMiddleware{
+		SigningAlgorithm: "RS256",
+		PubKeyFile:       "testdata/jwtRS256.key.pub",
+		Authenticator: func(c *gin.Context) (any, error) {
+			return testAdmin, nil
+		},
+	})
+	require.NoError(t, err)
+
+	token, err := authMiddleware.TokenGenerator(t.Context(), testAdmin)
+	require.ErrorIs(t, err, ErrMissingPrivKey)
+	assert.Nil(t, token)
+
+	gofight.New().POST("/login").
+		Run(ginHandler(authMiddleware), func(r gofight.HTTPResponse, rq gofight.HTTPRequest) {
+			assert.Equal(t, http.StatusInternalServerError, r.Code)
+			assert.Equal(
+				t,
+				ErrFailedTokenCreation.Error(),
+				gjson.Get(r.Body.String(), "message").String(),
+			)
+		})
+}
