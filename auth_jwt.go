@@ -497,6 +497,11 @@ func (mw *GinJWTMiddleware) MiddlewareInit() error {
 		}
 	}
 
+	// Propagate TimeFunc to the JWT validator for every key configuration
+	// (HMAC, public key algorithms and KeyFunc), so that tokens are validated
+	// against the same clock that was used to issue them.
+	mw.ParseOptions = append(mw.ParseOptions, jwt.WithTimeFunc(mw.TimeFunc))
+
 	// bypass other key settings if KeyFunc is set
 	if mw.KeyFunc != nil {
 		return nil
@@ -509,11 +514,6 @@ func (mw *GinJWTMiddleware) MiddlewareInit() error {
 	if mw.Key == nil {
 		return ErrMissingSecretKey
 	}
-
-	if mw.ParseOptions == nil {
-		mw.ParseOptions = make([]jwt.ParserOption, 0, 1)
-	}
-	mw.ParseOptions = append(mw.ParseOptions, jwt.WithTimeFunc(mw.TimeFunc))
 
 	return nil
 }
