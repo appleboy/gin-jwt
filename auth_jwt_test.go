@@ -2387,3 +2387,79 @@ func TestLeewayForClockSkew(t *testing.T) {
 			})
 	})
 }
+
+// TestTimeFuncPropagatedToParser verifies that a custom TimeFunc is used when
+// validating time-based claims for every key configuration, not only HMAC.
+// See https://github.com/appleboy/gin-jwt/issues/266
+func TestTimeFuncPropagatedToParser(t *testing.T) {
+	// Tokens from makeTokenString expire one hour from the real current time,
+	// so a clock two hours ahead must see them as expired.
+	futureTime := func() time.Time { return time.Now().Add(2 * time.Hour) }
+
+	tests := []struct {
+		name       string
+		algorithm  string
+		middleware *GinJWTMiddleware
+	}{
+		{
+			name:      "HS256",
+			algorithm: "HS256",
+			middleware: &GinJWTMiddleware{
+				Key: key,
+			},
+		},
+		{
+			name:      "RS256",
+			algorithm: "RS256",
+			middleware: &GinJWTMiddleware{
+				SigningAlgorithm: "RS256",
+				PrivKeyFile:      "testdata/jwtRS256.key",
+				PubKeyFile:       "testdata/jwtRS256.key.pub",
+			},
+		},
+		{
+			name:      "KeyFunc",
+			algorithm: "RS256",
+			middleware: &GinJWTMiddleware{
+				KeyFunc: keyFunc,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenString := makeTokenString(tt.algorithm, testAdmin)
+
+			// Sanity check: the token is accepted with the default clock.
+			defaultClock := *tt.middleware
+			authMiddleware, err := New(&defaultClock)
+			require.NoError(t, err)
+			gofight.New().GET("/auth/hello").
+				SetHeader(gofight.H{"Authorization": "Bearer " + tokenString}).
+				Run(
+					ginHandler(authMiddleware),
+					func(r gofight.HTTPResponse, rq gofight.HTTPRequest) {
+						assert.Equal(t, http.StatusOK, r.Code)
+					},
+				)
+
+			customClock := *tt.middleware
+			customClock.TimeFunc = futureTime
+			authMiddleware, err = New(&customClock)
+			require.NoError(t, err)
+			gofight.New().GET("/auth/hello").
+				SetHeader(gofight.H{"Authorization": "Bearer " + tokenString}).
+				Run(
+					ginHandler(authMiddleware),
+					func(r gofight.HTTPResponse, rq gofight.HTTPRequest) {
+						assert.Equal(t, http.StatusUnauthorized, r.Code)
+						assert.Equal(
+							t,
+							ErrExpiredToken.Error(),
+							gjson.Get(r.Body.String(), "message").String(),
+						)
+					},
+				)
+		})
+	}
+}
